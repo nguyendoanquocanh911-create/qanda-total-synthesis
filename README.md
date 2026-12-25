@@ -1,36 +1,22 @@
 # QandA total synthesis — Trang Tổng Hợp Hữu Cơ Cá Nhân
 
-Một trang web tĩnh gọn nhẹ (HTML / CSS / JavaScript thuần) giúp bạn lưu trữ, phân tích và tra cứu các tuyến **Total Synthesis** (Tổng hợp toàn phần) kèm công thức 2D tự vẽ từ **SMILES**, sơ đồ **Retrosynthesis**, các bước phản ứng, hiệu suất và ghi chú cá nhân.
+Trang web lưu trữ và tra cứu các tuyến **Total Synthesis** (Tổng hợp toàn phần) hỗ trợ tự đẩy ảnh phân tử, ảnh hướng tổng hợp (Retrosynthesis), ảnh chuỗi tổng hợp và đồng bộ trực tuyến qua **Cloudflare Workers + Cloudflare D1 Database**.
 
 ## Cấu trúc thư mục
 
-- `index.html` — Khung giao diện chính (Kho tổng hợp, Chi tiết phân tử, Tra cứu phản ứng, Hồ sơ & Quy chuẩn, Form thêm bài mới).
-- `styles.css` — Giao diện sổ tay khoa học (hỗ trợ Light / Dark mode và chế độ in PDF).
-- `data/syntheses.js` — Dữ liệu gốc (mặc định để trống `[]` để bạn tự điền chất và quy trình tổng hợp của riêng mình).
-- `app.js` — Xử lý tìm kiếm, lọc tag, chuyển trang theo URL hash, vẽ cấu trúc 2D bằng `SmilesDrawer`, lưu/xuất/nhập JSON.
+- `index.html`, `styles.css`, `app.js` — Giao diện web, bộ lọc, phóng to ảnh và kết nối API Cloud DB (tự động chuyển sang `localStorage` khi mở offline).
+- `src/worker.js` — Cloudflare Worker API (`/api/health`, `/api/syntheses`, `/api/media/:id`) tự tạo bảng trong Cloudflare D1 và phục vụ các file tĩnh.
+- `wrangler.jsonc` — Cấu hình Cloudflare Workers & gắn kết D1 Database (`DB`).
+- `.assetsignore` — Ẩn `src/worker.js` và file cấu hình khỏi thư mục public assets.
+- `data/syntheses.js` — Dữ liệu tĩnh tùy chọn (mặc định để trống `[]`).
 
-## Cách chạy nhanh
+## Cách bật lưu trực tuyến bằng Cloudflare D1 (Chỉnh trên web là lưu luôn)
 
-1. **Mở trực tiếp:** Nhấp đúp vào file `index.html` để mở bằng trình duyệt (Chrome, Edge, Firefox...).
-2. **Hoặc chạy qua local server** (nếu muốn mở như web thật):
-   ```powershell
-   python -m http.server 8080
-   ```
-   Sau đó truy cập `http://localhost:8080`.
+1. Vào **Cloudflare Dashboard** → **Storage & Databases** → **D1 SQL Database** → bấm **Create**.
+2. Đặt tên database là `qanda-total-synthesis-db` → bấm **Create**.
+3. Copy **Database ID** (dãy UUID dạng `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`).
+4. Mở file `wrangler.jsonc`, thay `"PASTE_YOUR_D1_DATABASE_ID_HERE"` bằng Database ID bạn vừa copy.
+5. Đẩy toàn bộ các file (`index.html`, `styles.css`, `app.js`, `wrangler.jsonc`, `.assetsignore`, `src/worker.js`, `data/syntheses.js`) lên repository GitHub của bạn.
+6. Đợi Cloudflare deploy xong (~30 giây), mở web sẽ thấy góc trên bên phải hiện **`● Cloud DB`**. Từ lúc này mọi thao tác thêm/sửa/xóa và upload ảnh trực tiếp trên web sẽ lưu thẳng lên database cloud cho mọi thiết bị cùng xem.
 
-## Cách thêm bài Total Synthesis mới
-
-### Cách 1: Thêm trực tiếp trên giao diện web
-1. Bấm **+ Thêm bài mới** ở góc trên bên phải.
-2. Điền thông tin phân tử, dán chuỗi **SMILES** (lấy từ PubChem hoặc ChemDraw: *Edit → Copy As → SMILES*) để web tự vẽ hình 2D.
-3. Bấm **Lưu vào kho trình duyệt** để xem ngay.
-
-### Cách 2: Lưu vĩnh viễn vào mã nguồn (`data/syntheses.js`)
-1. Sau khi điền form **+ Thêm bài mới**, bấm **Copy JS Object** (hoặc dùng nút **Xuất JSON**).
-2. Mở file `data/syntheses.js` và dán object mới vào đầu mảng `window.SYNTHESIS_ARCHIVE`.
-
-## Đưa lên mạng miễn phí (GitHub Pages)
-
-1. Tạo một repository mới trên GitHub và đẩy toàn bộ thư mục này lên.
-2. Vào **Settings → Pages → Source: Deploy from a branch (`main` / `/root`)**.
-3. Sau vài chục giây bạn sẽ có link web cá nhân dạng `https://<username>.github.io/<repo-name>/`.
+*(Lưu ý: Hiện web chưa bật đăng nhập Admin nên ai có link web cũng có thể thêm/sửa bài; khi nào cần khóa chỉnh sửa chỉ cho riêng Admin thì thêm lớp xác thực ở `src/worker.js`.)*

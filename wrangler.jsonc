@@ -1,7 +1,16 @@
 {
   "name": "qanda-total-synthesis",
+  "main": "./src/worker.js",
   "compatibility_date": "2026-12-17",
   "assets": {
-    "directory": "."
-  }
+    "directory": ".",
+    "binding": "ASSETS"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "qanda-total-synthesis-db",
+      "database_id": "80347f41-a7d1-4cdc-a1db-7bfd523dd42e"
+    }
+  ]
 }

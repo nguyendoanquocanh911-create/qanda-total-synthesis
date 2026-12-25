@@ -13,6 +13,9 @@
     currentRoute: "archive",
     currentDetailId: null,
     editingId: null,
+    useCloudDb: false,
+    hasDbBinding: false,
+    cloudItems: [],
     draftImages: {
       targetImage: "",
       retroImage: "",
@@ -20,7 +23,7 @@
     }
   };
 
-  // --- Data helpers ---
+  // --- Data & Cloud DB helpers ---
   function getCustomSyntheses() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY_CUSTOM);
@@ -39,6 +42,67 @@
       showToast("Bộ nhớ trình duyệt đã đầy! Hãy bấm 'Xuất JSON' để sao lưu hoặc dùng ảnh nhẹ hơn.");
       return false;
     }
+  }
+
+  function updateDbStatusPill() {
+    const pill = document.getElementById("db-status-pill");
+    if (!pill) return;
+    pill.classList.remove("cloud", "warn");
+    if (state.useCloudDb) {
+      pill.textContent = "● Cloud DB";
+      pill.classList.add("cloud");
+      pill.title = "Đang kết nối Cloudflare D1 — mọi thay đổi được lưu trực tuyến cho mọi người.";
+    } else if (window.location.protocol !== "file:" && !state.hasDbBinding && state.checkedHealth) {
+      pill.textContent = "○ Chưa gắn DB";
+      pill.classList.add("warn");
+      pill.title = "Chưa cấu hình D1 database_id trong wrangler.jsonc — hiện đang lưu tạm trên trình duyệt.";
+    } else {
+      pill.textContent = "○ Local";
+      pill.title = "Chế độ offline — lưu tạm trong trình duyệt (localStorage).";
+    }
+  }
+
+  async function initDataSource() {
+    state.checkedHealth = false;
+    if (window.location.protocol === "file:") {
+      updateDbStatusPill();
+      return;
+    }
+
+    try {
+      const healthRes = await fetch("/api/health", { cache: "no-store" });
+      if (!healthRes.ok) {
+        updateDbStatusPill();
+        return;
+      }
+      const health = await healthRes.json();
+      state.checkedHealth = true;
+      state.hasDbBinding = Boolean(health?.hasDb);
+
+      if (state.hasDbBinding) {
+        const listRes = await fetch("/api/syntheses", { cache: "no-store" });
+        if (listRes.ok) {
+          const data = await listRes.json();
+          state.useCloudDb = true;
+          state.cloudItems = Array.isArray(data.items) ? data.items : [];
+        }
+      }
+    } catch {
+      state.useCloudDb = false;
+    }
+    updateDbStatusPill();
+  }
+
+  function getAllSyntheses() {
+    const base = Array.isArray(window.SYNTHESIS_ARCHIVE) ? window.SYNTHESIS_ARCHIVE : [];
+    if (state.useCloudDb) {
+      const cloudIds = new Set(state.cloudItems.map((x) => x.id));
+      const cloudMapped = state.cloudItems.map((item) => ({ ...item, _canEdit: true, _isCloud: true }));
+      const staticExtra = base.filter((x) => !cloudIds.has(x.id));
+      return [...cloudMapped, ...staticExtra];
+    }
+    const custom = getCustomSyntheses().map((item) => ({ ...item, _canEdit: true, _isCustom: true }));
+    return [...custom, ...base];
   }
 
   function readAndOptimizeImage(file, maxDim = 1400) {
@@ -72,8 +136,8 @@
           ctx.fillStyle = "#ffffff";
           ctx.fillRect(0, 0, canvas.width, canvas.height);
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          const optimized = canvas.toDataURL("image/webp", 0.9);
-          resolve(optimized.startsWith("data:image/webp") ? optimized : canvas.toDataURL("image/jpeg", 0.9));
+          const optimized = canvas.toDataURL("image/webp", 0.85);
+          resolve(optimized.startsWith("data:image/webp") ? optimized : canvas.toDataURL("image/jpeg", 0.85));
         };
         img.src = dataUrl;
       };
@@ -329,7 +393,7 @@
             <div class="mol-card-visual">
               <div class="mol-badge-row">
                 <span class="badge ${statusBadgeClass}">${escapeHtml(item.status || "Archive")}</span>
-                <span class="badge">${item._isCustom ? "Tự thêm" : escapeHtml(String(item.year || ""))}</span>
+                <span class="badge">${item._isCloud ? "Cloud DB" : item._isCustom ? "Tự thêm" : escapeHtml(String(item.year || ""))}</span>
               </div>
               ${visualHtml}
             </div>
@@ -540,7 +604,7 @@
           ${item.smiles ? `<button type="button" class="btn btn-secondary" id="btn-copy-smiles">Copy SMILES</button>` : ""}
           <button type="button" class="btn btn-secondary" id="btn-print-detail">In / Lưu PDF</button>
           ${
-            item._isCustom
+            item._canEdit
               ? `<button type="button" class="btn btn-secondary" id="btn-edit-custom">Chỉnh sửa</button>
                  <button type="button" class="btn btn-danger-outline" id="btn-delete-custom">Xóa bài này</button>`
               : ""
@@ -661,7 +725,21 @@
       openAddModal(item);
     });
 
-    document.getElementById("btn-delete-custom")?.addEventListener("click", () => {
+    document.getElementById("btn-delete-custom")?.addEventListener("click", async () => {
+      if (!window.confirm(`Xóa "${item.name}" khỏi kho lưu trữ?`)) return;
+      if (state.useCloudDb) {
+        try {
+          const res = await fetch(`/api/syntheses/${encodeURIComponent(item.id)}`, { method: "DELETE" });
+          const data = await res.json();
+          if (!res.ok || !data.ok) throw new Error(data.error || "Xóa thất bại");
+          state.cloudItems = state.cloudItems.filter((x) => x.id !== item.id);
+          showToast("Đã xóa bài khỏi Cloud DB.");
+          window.location.hash = "#archive";
+        } catch (err) {
+          showToast(err.message || "Không xóa được trên Cloud DB.");
+        }
+        return;
+      }
       const updated = getCustomSyntheses().filter((x) => x.id !== item.id);
       saveCustomSyntheses(updated);
       showToast("Đã xóa bài khỏi bộ nhớ trình duyệt.");
@@ -738,10 +816,15 @@
 
   // --- About View ---
   function renderAboutView() {
+    const summaryEl = document.getElementById("storage-summary");
+    if (!summaryEl) return;
+    if (state.useCloudDb) {
+      summaryEl.textContent = `Đang kết nối Cloudflare D1 Cloud DB: hiện có ${state.cloudItems.length} bài được lưu trực tuyến cho mọi thiết bị.`;
+      return;
+    }
     const customCount = getCustomSyntheses().length;
     const baseCount = (window.SYNTHESIS_ARCHIVE || []).length;
-    document.getElementById("storage-summary").textContent =
-      `Hiện có ${baseCount} bài trong file data/syntheses.js và ${customCount} bài lưu tạm trong trình duyệt.`;
+    summaryEl.textContent = `Chế độ Local: có ${baseCount} bài trong data/syntheses.js và ${customCount} bài lưu tạm trong trình duyệt.`;
   }
 
   // --- Dropzone & Add Entry Modal ---
@@ -1009,9 +1092,9 @@
     });
 
     // Modal & Dropzone controls
-    setupDropzone(document.getElementById("dz-target"), 800);
-    setupDropzone(document.getElementById("dz-retro"), 1500);
-    setupDropzone(document.getElementById("dz-synthesis"), 1600);
+    setupDropzone(document.getElementById("dz-target"), 750);
+    setupDropzone(document.getElementById("dz-retro"), 1250);
+    setupDropzone(document.getElementById("dz-synthesis"), 1350);
 
     document.getElementById("btn-open-add")?.addEventListener("click", () => openAddModal());
     document.getElementById("btn-close-modal")?.addEventListener("click", closeAddModal);
@@ -1052,9 +1135,57 @@
       }
     });
 
-    document.getElementById("add-synthesis-form")?.addEventListener("submit", (e) => {
+    document.getElementById("add-synthesis-form")?.addEventListener("submit", async (e) => {
       e.preventDefault();
       const entry = buildEntryFromForm();
+      const isEditing = Boolean(state.editingId);
+      const submitBtn = document.getElementById("btn-submit-entry");
+
+      if (state.useCloudDb) {
+        if (submitBtn) {
+          submitBtn.disabled = true;
+          submitBtn.textContent = "Đang lưu...";
+        }
+        try {
+          const endpoint = isEditing
+            ? `/api/syntheses/${encodeURIComponent(entry.id)}`
+            : "/api/syntheses";
+          const res = await fetch(endpoint, {
+            method: isEditing ? "PUT" : "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(entry)
+          });
+          const data = await res.json();
+          if (!res.ok || !data.ok) throw new Error(data.error || "Lưu lên Cloud DB thất bại.");
+
+          const savedItem = data.item;
+          const idx = state.cloudItems.findIndex((x) => x.id === savedItem.id);
+          if (idx >= 0) {
+            state.cloudItems[idx] = savedItem;
+          } else {
+            state.cloudItems.unshift(savedItem);
+          }
+
+          e.target.reset();
+          document.getElementById("step-rows-container").innerHTML = "";
+          closeAddModal();
+          showToast(`Đã lưu "${savedItem.name}" lên Cloud DB!`);
+          if (window.location.hash === `#synthesis/${encodeURIComponent(savedItem.id)}`) {
+            renderCurrentView();
+          } else {
+            window.location.hash = `#synthesis/${encodeURIComponent(savedItem.id)}`;
+          }
+        } catch (err) {
+          showToast(err.message || "Lỗi khi lưu lên Cloud DB.");
+        } finally {
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = "Lưu bài";
+          }
+        }
+        return;
+      }
+
       const current = getCustomSyntheses();
       const existingIdx = current.findIndex((x) => x.id === entry.id);
       if (existingIdx >= 0) {
@@ -1066,7 +1197,7 @@
       e.target.reset();
       document.getElementById("step-rows-container").innerHTML = "";
       closeAddModal();
-      showToast(`Đã lưu "${entry.name}" vào kho cá nhân!`);
+      showToast(`Đã lưu "${entry.name}" vào trình duyệt!`);
       if (window.location.hash === `#synthesis/${encodeURIComponent(entry.id)}`) {
         renderCurrentView();
       } else {
@@ -1076,7 +1207,7 @@
 
     // Export / Import / Reset
     document.getElementById("btn-export-json")?.addEventListener("click", () => {
-      const all = getAllSyntheses().map(({ _isCustom, ...rest }) => rest);
+      const all = getAllSyntheses().map(({ _isCustom, _isCloud, _canEdit, ...rest }) => rest);
       const blob = new Blob([JSON.stringify(all, null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -1094,13 +1225,30 @@
         const text = await file.text();
         const data = JSON.parse(text);
         if (!Array.isArray(data)) throw new Error("Invalid format");
+
+        if (state.useCloudDb) {
+          const res = await fetch("/api/syntheses/import", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ items: data })
+          });
+          const result = await res.json();
+          if (!res.ok || !result.ok) throw new Error(result.error || "Import thất bại");
+          const listRes = await fetch("/api/syntheses", { cache: "no-store" });
+          const listData = await listRes.json();
+          state.cloudItems = Array.isArray(listData.items) ? listData.items : [];
+          showToast(`Đã nhập ${result.count} bài lên Cloud DB.`);
+          renderCurrentView();
+          return;
+        }
+
         const baseIds = new Set((window.SYNTHESIS_ARCHIVE || []).map((x) => x.id));
         const customOnly = data.filter((x) => x && x.id && !baseIds.has(x.id));
         saveCustomSyntheses(customOnly);
         showToast(`Đã nhập ${customOnly.length} bài mới từ file JSON.`);
         renderCurrentView();
-      } catch {
-        showToast("File JSON không đúng định dạng mảng dữ liệu.");
+      } catch (err) {
+        showToast(err?.message || "File JSON không đúng định dạng mảng dữ liệu.");
       } finally {
         e.target.value = "";
       }
@@ -1115,9 +1263,10 @@
     window.addEventListener("hashchange", handleRouteChange);
   }
 
-  document.addEventListener("DOMContentLoaded", () => {
+  document.addEventListener("DOMContentLoaded", async () => {
     initTheme();
     bindEvents();
+    await initDataSource();
     handleRouteChange();
   });
 })();
